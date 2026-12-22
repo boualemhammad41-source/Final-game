@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+@layer base {
+  html, body, #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    touch-action: none;
+    background-color: #141210;
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+.font-display-en {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.font-display-ar {
+  font-family: 'Amiri', 'Cairo', serif;
+}
+
+.hud-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.hud-scroll::-webkit-scrollbar-track {
+  background: rgba(20, 18, 16, 0.4);
+}
+
+.hud-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 169, 77, 0.35);
+  border-radius: 3px;
+}
+
+.hud-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 169, 77, 0.6);
+}
