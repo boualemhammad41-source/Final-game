@@ -32,7 +32,7 @@ jobs:
           echo "PATH=$PATH:$SDK_DIR/platform-tools:$SDK_DIR/cmdline-tools/latest/bin" >> $GITHUB_ENV
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build web app
         run: npm run build
@@ -40,7 +40,7 @@ jobs:
       - name: Install Capacitor & init (if missing)
         run: |
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npm install @capacitor/core @capacitor/cli @capacitor/android
+            npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
             npx cap init "RealmOfGodot" "com.realm.rts" --web-dir=dist
           fi
           if [ ! -d android ]; then
