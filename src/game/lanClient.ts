@@ -2,6 +2,21 @@ import { OfflineLocalTransport, type LanMessage } from "./offlineTransport";
 
 export type TransportMode = "offline" | "lan";
 
+export interface LanInfo {
+  ok: boolean;
+  mode: TransportMode;
+  ip?: string;
+  port?: number;
+  url?: string;
+}
+
+export async function fetchLanInfo(): Promise<LanInfo> {
+  return {
+    ok: true,
+    mode: "offline",
+  };
+}
+
 export class LanClientAdapter {
   private mode: TransportMode = "offline";
   private offline = new OfflineLocalTransport();
@@ -62,5 +77,7 @@ export class LanClientAdapter {
     for (const cb of this.listeners) cb(msg);
   }
 }
+
+export class LanClient extends LanClientAdapter {}
 
 export const lanClient = new LanClientAdapter();
