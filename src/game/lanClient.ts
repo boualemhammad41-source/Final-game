@@ -1,83 +1,219 @@
-import { OfflineLocalTransport, type LanMessage } from "./offlineTransport";
+import type {
+  AIPersonality,
+  CivId,
+  CustomMapData,
+  Difficulty,
+  FactionId,
+  LanInfoResponse,
+  LanMode,
+  LanRoomSummary,
+  MapSize,
+  MapType,
+  MatchRules,
+  Team,
+} from './types';
 
-export type TransportMode = "offline" | "lan";
-
-export interface LanInfo {
-  ok: boolean;
-  mode: TransportMode;
-  ip?: string;
-  port?: number;
-  url?: string;
+export interface PvPStartPayload {
+  seed: number;
+  mapType: MapType;
+  mapSize?: MapSize;
+  gameMode: 'classic' | 'conquest';
+  playerCiv: CivId;
+  enemyCiv: CivId;
+  allyCiv?: CivId;
+  enemy2Civ?: CivId;
+  lanMode: LanMode;
+  aiDifficulty: Difficulty;
+  aiPersonality?: AIPersonality;
+  matchRules?: MatchRules;
+  team: Team;
+  faction: FactionId;
+  customMap?: CustomMapData | null;
 }
 
-export async function fetchLanInfo(): Promise<LanInfo> {
-  return {
-    ok: true,
-    mode: "offline",
-  };
+export interface LanCallbacks {
+  onOpen?: () => void;
+  onClose?: () => void;
+  onRooms?: (rooms: LanRoomSummary[]) => void;
+  onRoomJoined?: (room: LanRoomSummary, team: Team, faction: FactionId) => void;
+  onRoomUpdate?: (room: LanRoomSummary) => void;
+  onRoomLeft?: (reason?: string) => void;
+  onMatchStart?: (payload: PvPStartPayload) => void;
+  onState?: (state: any) => void;
+  onError?: (ar: string, en: string) => void;
+  onPing?: (ms: number) => void;
 }
 
-export class LanClientAdapter {
-  private mode: TransportMode = "offline";
-  private offline = new OfflineLocalTransport();
+const CLIENT_ID_KEY = 'crown_bastion_lan_cid_v1';
+
+function getOrCreateClientId(): string {
+  try {
+    const existing = localStorage.getItem(CLIENT_ID_KEY);
+    if (existing && existing.length >= 6) return existing;
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(CLIENT_ID_KEY, id);
+    return id;
+  } catch {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export async function fetchLanInfo(): Promise<LanInfoResponse | null> {
+  try {
+    const res = await fetch('/api/lan-info');
+    if (!res.ok) return null;
+    return (await res.json()) as LanInfoResponse;
+  } catch {
+    return null;
+  }
+}
+
+export class LanClient {
   private ws: WebSocket | null = null;
-  private listeners = new Set<(msg: LanMessage) => void>();
+  private clientId = getOrCreateClientId();
+  private playerName = 'Commander';
+  private callbacks: LanCallbacks = {};
+  private pingInterval: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private shouldStayConnected = false;
 
-  setMode(mode: TransportMode): void {
-    this.mode = mode;
+  public setCallbacks(cb: LanCallbacks) {
+    this.callbacks = cb;
   }
 
-  connect(url?: string): void {
-    if (this.mode === "offline" || !url) {
-      this.offline.connect();
+  public setName(name: string) {
+    this.playerName = name.trim() || 'Commander';
+  }
+
+  public isConnected(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
+  public connect(name?: string) {
+    if (name) this.setName(name);
+    this.shouldStayConnected = true;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
-
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}/ws`;
     try {
-      this.ws = new WebSocket(url);
-      this.ws.onopen = () => this.emit({ type: "connected", payload: { mode: "lan" } });
-      this.ws.onclose = () => this.fallbackToOffline();
-      this.ws.onerror = () => this.fallbackToOffline();
-      this.ws.onmessage = (ev) => {
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      ws.onopen = () => {
+        this.send({ type: 'hello', clientId: this.clientId, name: this.playerName });
+        this.callbacks.onOpen?.();
+        if (this.pingInterval) clearInterval(this.pingInterval);
+        this.pingInterval = setInterval(() => {
+          this.send({ type: 'ping', ts: Date.now() });
+        }, 3000);
+        this.send({ type: 'ping', ts: Date.now() });
+      };
+      ws.onmessage = (ev) => {
+        let msg: any;
         try {
-          this.emit(JSON.parse(String(ev.data)) as LanMessage);
+          msg = JSON.parse(String(ev.data));
         } catch {
-          this.emit({ type: "raw", payload: ev.data });
+          return;
+        }
+        if (!msg || typeof msg.type !== 'string') return;
+        switch (msg.type) {
+          case 'welcome':
+          case 'lan_rooms':
+            if (Array.isArray(msg.rooms)) this.callbacks.onRooms?.(msg.rooms);
+            break;
+          case 'room_joined':
+            if (msg.room && (msg.team === 'player' || msg.team === 'enemy')) {
+              const faction: FactionId =
+                msg.faction === 'player' ||
+                msg.faction === 'ally' ||
+                msg.faction === 'enemy' ||
+                msg.faction === 'enemy2'
+                  ? msg.faction
+                  : msg.team;
+              this.callbacks.onRoomJoined?.(msg.room, msg.team, faction);
+            }
+            break;
+          case 'room_update':
+            if (msg.room) this.callbacks.onRoomUpdate?.(msg.room);
+            break;
+          case 'room_left':
+            this.callbacks.onRoomLeft?.(msg.reason);
+            break;
+          case 'match_start':
+            this.callbacks.onMatchStart?.(msg as PvPStartPayload);
+            break;
+          case 'state':
+            if (msg.state) this.callbacks.onState?.(msg.state);
+            break;
+          case 'pong':
+            if (typeof msg.ts === 'number') {
+              this.callbacks.onPing?.(Math.max(1, Date.now() - msg.ts));
+            }
+            break;
+          case 'error':
+            this.callbacks.onError?.(
+              msg.messageAr || 'خطأ في الاتصال بالشبكة',
+              msg.messageEn || 'LAN connection error'
+            );
+            break;
         }
       };
+      ws.onclose = () => {
+        if (this.pingInterval) {
+          clearInterval(this.pingInterval);
+          this.pingInterval = null;
+        }
+        this.ws = null;
+        this.callbacks.onClose?.();
+        if (this.shouldStayConnected) {
+          this.reconnectTimer = setTimeout(() => {
+            if (this.shouldStayConnected) this.connect();
+          }, 1500);
+        }
+      };
+      ws.onerror = () => {
+        // onclose handles cleanup/reconnect
+      };
     } catch {
-      this.fallbackToOffline();
+      this.callbacks.onClose?.();
     }
   }
 
-  send(type: string, payload?: unknown): void {
-    const msg: LanMessage = { type, payload };
-    if (this.mode === "offline" || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      this.offline.send(msg);
-      return;
+  public disconnect() {
+    this.shouldStayConnected = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
-    this.ws.send(JSON.stringify(msg));
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
   }
 
-  onMessage(cb: (msg: LanMessage) => void): () => void {
-    this.listeners.add(cb);
-    const unsubOffline = this.offline.onMessage((m) => this.emit(m));
-    return () => {
-      this.listeners.delete(cb);
-      unsubOffline();
-    };
+  public send(payload: unknown) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify(payload));
+    } catch {
+      // ignore
+    }
   }
 
-  private fallbackToOffline(): void {
-    this.mode = "offline";
-    this.offline.connect();
-  }
-
-  private emit(msg: LanMessage): void {
-    for (const cb of this.listeners) cb(msg);
+  public sendCmd(cmd: Record<string, unknown>) {
+    this.send({ type: 'cmd', cmd });
   }
 }
-
-export class LanClient extends LanClientAdapter {}
-
-export const lanClient = new LanClientAdapter();
